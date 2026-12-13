@@ -17,6 +17,7 @@ local modules = {
     { "config.server",        tier = "extra" },
     { "config.worktree",      tier = "extra" },
     { "config.agent_notify",  tier = "extra" },
+    { "config.debugger",      tier = "extra" },
 }
 
 local failures, skipped = {}, {}
@@ -96,6 +97,7 @@ pcall(vim.cmd.colorscheme, "dark")
     -- gf opens file under current cursor
     -- bd to kill buffer
     -- read !cmd to read shell command to current buffer
+    -- g< to open command output in a buffer
     -- use marks
         -- m<latter> to mark file&line
         -- `<letter> to jump

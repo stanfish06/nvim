@@ -408,7 +408,55 @@ local function current_filetype()
     end
 end
 
-local function current_file()
+local ELLIPSIS = "..."
+
+-- longest prefix (or suffix, when from_end) of text that fits in width cells
+local function take_cells(text, width, from_end)
+    local chars = vim.fn.split(text, "\\zs")
+    local out, used = "", 0
+    for i = 1, #chars do
+        local char = chars[from_end and #chars - i + 1 or i]
+        used = used + vim.api.nvim_strwidth(char)
+        if used > width then
+            break
+        end
+        out = from_end and char .. out or out .. char
+    end
+    return out
+end
+
+-- Fit a path into width cells, giving up the directory first, then the middle of
+-- the filename. The extension is never cut, so the result can exceed width.
+--   long_path/filename.txt -> lo...filename.txt -> ...filename.txt -> fi...me.txt -> .txt
+local function truncate_path(dir, filename, width)
+    local strwidth = vim.api.nvim_strwidth
+    if strwidth(dir .. filename) <= width then
+        return dir .. filename
+    end
+
+    local dir_room = width - strwidth(ELLIPSIS .. filename)
+    if dir ~= "" and dir_room >= 0 then
+        return take_cells(dir, dir_room) .. ELLIPSIS .. filename
+    end
+    if strwidth(filename) <= width then
+        return filename
+    end
+
+    local ext = vim.fn.fnamemodify(filename, ":e")
+    ext = ext ~= "" and "." .. ext or ""
+    local stem = filename:sub(1, #filename - #ext)
+    local stem_room = width - strwidth(ELLIPSIS .. ext)
+    local tail_room = math.floor(stem_room / 2)
+    local head = take_cells(stem, stem_room - tail_room)
+    if head == "" then
+        -- without an extension, keep the first character (up to 2 cells wide)
+        return ext ~= "" and ext or take_cells(stem, 2) .. ELLIPSIS
+    end
+    return head .. ELLIPSIS .. take_cells(stem, tail_room, true) .. ext
+end
+
+-- max_width: cells available for the whole segment, padding and arrow included
+local function current_file(max_width)
     -- this reflects lcd change cwd
     local root_path = vim.fn.getcwd(0, 0)
     local root_dir = root_path:match("[^/]+$") or ""
@@ -427,6 +475,12 @@ local function current_file()
     else
         name = vim.fn.fnamemodify(full_path, ":~")
     end
+    local dir, filename
+    if not term_prefix then
+        dir, filename = name:match("^(.*/)([^/]+/?)$")
+    end
+    -- 2 = the spaces around the name
+    name = truncate_path(dir or "", filename or name, max_width - 2 - vim.api.nvim_strwidth(SOLID_RIGHT_ARROW))
     return color .. statusline_escape(name) .. " %*" .. color_alt .. SOLID_RIGHT_ARROW .. "%*"
 end
 
@@ -451,10 +505,10 @@ local function current_cursor_info()
 end
 
 -- pending command keys (count before a motion, operator, visual size);
--- owns the single %= separator, so it leads the right-aligned cluster;
+-- leads the right-aligned cluster;
 -- fixed 5-char width so the segments after it don't shift while typing
 local function current_showcmd()
-    return "%=%#StatusLineShowCmd#%-5S %*"
+    return "%#StatusLineShowCmd#%-5S %*"
 end
 
 local function current_diagnostics()
@@ -499,17 +553,21 @@ local function current_diagnostics()
 end
 
 function StatusLine()
-    return current_mode()
-        .. current_file()
-        .. current_buf_flags()
+    local mode = current_mode()
+    local left = current_buf_flags()
         .. current_git_branch()
         .. current_lsp_clients()
         .. current_lsp_progress()
         .. current_fx_status()
-        .. current_showcmd()
-        .. current_filetype()
-        .. current_diagnostics()
-        .. current_cursor_info()
+    local right = current_showcmd() .. current_filetype() .. current_diagnostics() .. current_cursor_info()
+
+    -- the file segment gets the cells the other segments leave free; maxwidth is
+    -- raised above the screen width so the measurement itself is not truncated
+    local others = vim.api.nvim_eval_statusline(mode .. left .. right, { maxwidth = 1000 }).width
+    local file = current_file(vim.o.columns - others)
+
+    -- %<: if the line still overflows, cut after the file so the mode stays visible
+    return mode .. file .. "%<" .. left .. "%=" .. right
 end
 
 if vim.g.vscode then

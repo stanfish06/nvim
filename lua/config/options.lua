@@ -204,6 +204,7 @@ vim.api.nvim_create_user_command("Compile", compile, { nargs = "?" })
 -- for terminals, show the live foreground process (e.g. claude launched inside
 -- the shell) instead of the command baked into the buffer name at :te time.
 -- /proc/<pid>/stat field 8 (after the comm) is tpgid = foreground process group
+-- returns the title and the pid of that process
 local function term_fg_process(buf)
     local pid = vim.b[buf].terminal_job_pid
     if not pid then
@@ -230,7 +231,35 @@ local function term_fg_process(buf)
     if name == "" then
         return nil
     end
-    return string.format("%d:%s", tpgid, name)
+    return string.format("%d:%s", tpgid, name), tpgid
+end
+
+-- names to look up an icon by, most specific first. CLIs run by an interpreter
+-- (gemini, copilot) have the interpreter as process name, so use the script too
+local function term_program_names(buf, pid)
+    local args
+    local cmdline = pid and io.open(string.format("/proc/%d/cmdline", pid), "r")
+    if cmdline then
+        args = vim.split(cmdline:read("*a") or "", "\0", { trimempty = true })
+        cmdline:close()
+    else
+        -- no /proc (macOS): the command given to :te, from term://{cwd}//{pid}:{cmd}
+        local cmd = vim.api.nvim_buf_get_name(buf):match("^term://.-//%d+:(.*)$") or ""
+        args = vim.split(cmd, "%s+", { trimempty = true })
+    end
+
+    -- python3.12 -> python
+    local program = vim.fs.basename(args[1] or "")
+    local interpreter = program:match("^%a+")
+    if not vim.list_contains({ "node", "bun", "deno", "python" }, interpreter) then
+        return { program }
+    end
+    for i = 2, #args do
+        if args[i]:sub(1, 1) ~= "-" then
+            return { vim.fn.fnamemodify(args[i], ":t:r"), interpreter }
+        end
+    end
+    return { interpreter }
 end
 
 -- trapezoid edges for the active tab (old browser style), nerd font powerline
@@ -251,19 +280,79 @@ vim.api.nvim_create_autocmd("ColorScheme", {
     callback = define_tabline_hl,
 })
 
+-- nerd font icons; files and other filetypes come from mini.icons (through its
+-- nvim-web-devicons mock), file is the fallback when that plugin is not loaded
+local TAB_ICONS = {
+    terminal = "\u{f018d}",
+    directory = "\u{f024b}",
+    file = "\u{f0214}",
+}
+
+-- terminal tabs: icon by program name, TAB_ICONS.terminal for anything else.
+-- claude and codex need Nerd Fonts with the newer codicons (U+EC81, U+EC82)
+local TAB_PROGRAM_ICONS = {
+    claude = "\u{ec82}",
+    codex = "\u{ec81}",
+    copilot = "\u{f4b8}",
+    gemini = "\u{f06a9}",
+    opencode = "\u{f06a9}",
+    pi = "\u{f06a9}",
+    nvim = "\u{e6ae}",
+    python = "\u{f0320}",
+    node = "\u{f0399}",
+    git = "\u{f02a2}",
+    lazygit = "\u{f02a2}",
+    docker = "\u{f0868}",
+    ssh = "\u{f08c0}",
+    btop = "\u{f012a}",
+}
+
+-- term_pid: foreground process of a terminal buffer, nil if unknown
+local function tab_icon(buf, term_pid)
+    local bo = vim.bo[buf]
+    local bufname = vim.api.nvim_buf_get_name(buf)
+    if bo.buftype == "terminal" then
+        for _, program in ipairs(term_program_names(buf, term_pid)) do
+            if TAB_PROGRAM_ICONS[program] then
+                return TAB_PROGRAM_ICONS[program]
+            end
+        end
+        return TAB_ICONS.terminal
+    end
+    if bo.filetype == "directory" or bo.filetype == "netrw" or bo.filetype == "filetree" then
+        return TAB_ICONS.directory
+    end
+    local ok, devicons = pcall(require, "nvim-web-devicons")
+    if not ok then
+        return TAB_ICONS.file
+    end
+    -- special buffers (help, quickfix, git, ...) have a filetype but no useful filename
+    local icon
+    if bo.buftype == "" and bufname ~= "" then
+        icon = devicons.get_icon(vim.fs.basename(bufname), nil, { default = true })
+    elseif bo.filetype ~= "" then
+        icon = devicons.get_icon_by_filetype(bo.filetype, { default = true })
+    end
+    return icon or TAB_ICONS.file
+end
+
 function _G.TabLineCustom()
     local s = ""
     for i = 1, vim.fn.tabpagenr("$") do
         local buflist = vim.fn.tabpagebuflist(i)
         local buf = buflist[vim.fn.tabpagewinnr(i)]
-        local name
+        local name, term_pid
         if vim.bo[buf].buftype == "terminal" then
-            name = term_fg_process(buf)
+            name, term_pid = term_fg_process(buf)
         end
         if not name then
             name = vim.fn.fnamemodify(vim.fn.bufname(buf), ":t")
         end
         local label = " " .. (name == "" and "[No Name]" or name) .. " "
+        -- have_nerd_font is set in statusline.lua; unset (stable mode) counts as true
+        if vim.g.have_nerd_font ~= false then
+            label = " " .. tab_icon(buf, term_pid) .. label
+        end
         if i == vim.fn.tabpagenr() then
             local edge = "%#TabLineSelEdge#"
             s = s .. "%" .. i .. "T" .. edge .. TAB_EDGE_L .. "%#TabLineSel#" .. label .. edge .. TAB_EDGE_R

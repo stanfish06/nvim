@@ -120,10 +120,6 @@ end
 -- cmp (blink.cmp v2: native fuzzy matcher via build/download; see :h blink-cmp-installation)
 local blink_ok, blink = pcall(require, "blink.cmp")
 if blink_ok and not is_vscode then
-    -- Build once when the rust lib is missing (no-op once target/lib is present).
-    -- Prefer cargo build for unreleased main; download needs a release tag.
-    -- library_available/build only exist on v2 (main); v1.x release tags
-    -- download the prebuilt fuzzy binary automatically
     if blink.library_available and not blink.library_available() then
         local build_ok, build_err = pcall(function()
             blink.build():pwait()
@@ -164,8 +160,6 @@ end
 -- conform (formatting)
 local conform_ok, conform = pcall(require, "conform")
 if conform_ok and not is_vscode then
-    -- deno_fmt in Deno projects, biome where biome.json exists, prettier otherwise;
-    -- the nearer config wins when a monorepo has both
     local function web_formatters(bufnr)
         local deno_root = vim.fs.root(bufnr, { "deno.json", "deno.jsonc" })
         local biome_root = vim.fs.root(bufnr, { "biome.json", "biome.jsonc" })
@@ -564,36 +558,6 @@ if snacks_ok and not is_vscode then
         desc = "Open notification history",
     })
 end
-
-local amux_monitor_cmd = { "amux", "monitor" }
-vim.api.nvim_create_user_command("AmuxMonitor", function()
-    if is_vscode then
-        vim.notify("AmuxMonitor is unavailable in VS Code", vim.log.levels.WARN)
-        return
-    end
-    if not snacks_ok then
-        vim.notify("AmuxMonitor requires snacks.nvim", vim.log.levels.ERROR)
-        return
-    end
-    if vim.fn.executable("amux") ~= 1 then
-        vim.notify("AmuxMonitor could not find amux on PATH", vim.log.levels.ERROR)
-        return
-    end
-
-    snacks.terminal.toggle(amux_monitor_cmd, {
-        count = 1,
-        cwd = vim.fn.stdpath("data"),
-        win = {
-            width = 0,
-            height = 0,
-            border = true,
-            title = "amux monitor",
-            title_pos = "center",
-        },
-    })
-end, {
-    desc = "Toggle the amux monitor",
-})
 
 -- noice (better ui)
 local noice_ok, noice = pcall(require, "noice")
