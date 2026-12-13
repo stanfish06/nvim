@@ -93,6 +93,9 @@ pcall(vim.cmd.colorscheme, "dark")
         -- you can do something like :e *EA* then press <C-d>, which will filter the preview list using the regex to get you for instance just README.md
         -- you can also do recursive preview, for instance in this repo, you can do :e lua/**/ then <C-d> you can see files under subdirectories
         -- prefer git grep over regular grep when working in large code base
+    -- Search:
+        -- \<word\> does exact search
+        -- word\C case sensitive and word\c case insensitive
     -- gx is useful to open the buf under cursor using default program (e.g. open web link)
     -- gf opens file under current cursor
     -- bd to kill buffer
