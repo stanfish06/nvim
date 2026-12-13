@@ -464,7 +464,9 @@ if snacks_ok and not is_vscode then
         -- treesitter is started on every FileType and foldexpr parses every buffer,
         -- so oversized files otherwise have no guard against a parse/fold hang
         bigfile = { enabled = true },
-        image = { enabled = true },
+        -- doc: no automatic previews inside documents, use :ImageToggle;
+        -- opening an image file directly still shows it
+        image = { enabled = true, doc = { enabled = false } },
         indent = {
             enabled = true,
             scope = {
@@ -479,6 +481,42 @@ if snacks_ok and not is_vscode then
             timeout = 3000,
         },
     })
+
+    -- :ImageToggle turns image previews (and rendered math) on or off in the current
+    -- buffer. Inline previews (kitty, ghostty) cannot be detached: snacks keeps an
+    -- on_lines listener that would redraw them on the next edit, so report no images
+    -- for buffers that are switched off. Float previews (wezterm) use the same gate
+    local find = snacks.image.doc.find
+    snacks.image.doc.find = function(buf, cb, opts)
+        if not vim.b[buf].image_preview then
+            return cb({})
+        end
+        return find(buf, cb, opts)
+    end
+
+    vim.api.nvim_create_user_command("ImageToggle", function()
+        local buf = vim.api.nvim_get_current_buf()
+        local lang = vim.treesitter.language.get_lang(vim.bo[buf].filetype)
+        if not vim.list_contains(snacks.image.langs(), lang) then
+            vim.notify("No image preview for filetype: " .. vim.bo[buf].filetype, vim.log.levels.WARN)
+            return
+        end
+
+        local enable = not vim.b[buf].image_preview
+        vim.b[buf].image_preview = enable
+        if not enable then
+            snacks.image.doc.hover_close()
+            snacks.image.placement.clean(buf)
+        elseif not vim.b[buf].snacks_image_attached then
+            snacks.image.doc.attach(buf)
+        else
+            -- already attached: attaching again would stack a second on_lines listener,
+            -- so fire the events snacks redraws on (inline, then float)
+            pcall(vim.api.nvim_exec_autocmds, "BufWinEnter", { group = "snacks.image.inline." .. buf, buffer = buf })
+            pcall(vim.api.nvim_exec_autocmds, "CursorMoved", { group = "snacks.image.doc." .. buf, buffer = buf })
+        end
+        vim.notify("Image preview " .. (enable and "on" or "off"))
+    end, { desc = "Toggle image previews in the current buffer" })
 
     -- wezterm has no kitty unicode placeholders, so snacks draws images at absolute
     -- positions; force a full redraw to clear leftover image cells
