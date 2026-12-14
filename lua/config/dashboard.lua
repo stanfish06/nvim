@@ -1,10 +1,19 @@
--- welcome dashboard: a pixel fish with a random hue and saturation on every launch
+-- welcome dashboard: a pixel fish with a random hue and saturation on every launch, and a few
+-- generated fish at random places around it
+local fishdraw = require("lib.fishdraw")
+
 local M = {}
 
 -- options
 local SCALE = 2 -- screen columns per fish pixel; drops to 1 when the window is too small
 local HUE = { 0, 2 * math.pi } -- hue rotation range in radians
 local SAT = { 0.6, 1.8 } -- saturation range: 0 = gray, 1 = original colors, >1 = stronger
+local FRIENDS = { 4, 6 } -- how many generated fish; fewer are drawn when the window has no room
+local FRIEND_WIDTH = { 18, 30 } -- widest size of a generated fish in columns
+local FRIEND_MIN = 12 -- a generated fish that does not fit shrinks down to this width
+local FRIEND_RATIO = 0.65 -- tallest size in pixels, as a share of the width
+local GAP = { 2, 1 } -- empty columns and rows kept around every fish
+local SPREAD = 4 -- places tried per fish, the one farthest from the others wins; 1 = fully random
 
 local PALETTE = {
 	["0"] = { 0x00, 0x00, 0x00 }, -- black
@@ -82,55 +91,177 @@ local function random_palette()
 	return colors
 end
 
--- Each cell holds two pixels stacked vertically: "▀" paints the top one with fg
--- and the bottom one with bg, so pixels come out square.
-local function fish_lines(colors, scale, pad)
+-- Paint a sprite into cells[row][col] with its top left corner at (row, col). Each cell holds
+-- two pixels stacked vertically: "▀" paints the top one with fg and the bottom one with bg,
+-- so pixels come out square.
+local function paint(cells, sprite, scale, row, col, colors, prefix)
 	local function pixel(x, y)
-		local row = FISH[math.ceil(y / scale)]
+		local line = sprite[math.ceil(y / scale)]
 		local i = math.ceil(x / scale)
-		return row and row:sub(i, i) or "."
+		return line and line:sub(i, i) or "."
 	end
-	local lines = {}
-	for y = 1, #FISH * scale, 2 do
-		local line = { { (" "):rep(pad) } }
-		for x = 1, #FISH[1] * scale do
+	local defined = {}
+	for y = 1, #sprite * scale, 2 do
+		local line = cells[row + (y - 1) / 2]
+		for x = 1, #sprite[1] * scale do
 			local top, bottom = pixel(x, y), pixel(x, y + 1)
-			if top == "." and bottom == "." then
-				line[#line + 1] = { " " }
-			else
+			if top ~= "." or bottom ~= "." then
 				local char = "▀"
 				if top == "." then
 					char, top, bottom = "▄", bottom, "."
 				end
-				local group = "DashboardFish" .. top .. (bottom == "." and "" or bottom)
-				vim.api.nvim_set_hl(0, group, { fg = colors[top], bg = colors[bottom] })
-				line[#line + 1] = { char, group }
+				local group = prefix .. top .. (bottom == "." and "" or bottom)
+				if not defined[group] then
+					vim.api.nvim_set_hl(0, group, { fg = colors[top], bg = colors[bottom] })
+					defined[group] = true
+				end
+				line[col + x - 1] = { char, group }
 			end
 		end
-		lines[#lines + 1] = line
 	end
-	return lines
 end
 
--- Draw the fish centered in win as virtual lines below the empty first line. The
--- buffer itself stays empty, so typing and :e work as in a plain `nvim`, and
--- config.server still sees this instance as disposable.
-local function draw(buf, win, colors)
-	vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
-	local width, height = vim.api.nvim_win_get_width(win), vim.api.nvim_win_get_height(win)
+-- a generated fish with its own shape, size, direction and colors
+local function random_friend()
+	return {
+		shape = fishdraw.shape(tostring(math.random(0, 999999))),
+		width = math.random(FRIEND_WIDTH[1], FRIEND_WIDTH[2]),
+		flip = math.random() < 0.5,
+		colors = random_palette(),
+		sprites = {}, -- by width, so resizing the window does not render them again
+	}
+end
+
+local function friend_sprite(friend, width)
+	if not friend.sprites[width] then
+		local sprite = fishdraw.render(friend.shape, width, math.floor(width * FRIEND_RATIO))
+		friend.sprites[width] = friend.flip and vim.tbl_map(string.reverse, sprite) or sprite
+	end
+	return friend.sprites[width]
+end
+
+-- Random free place for a box of rows x cols cells, or nil. boxes[1] is the main fish.
+local function find_place(boxes, rows, cols, height, width)
+	local places = {}
+	for row = 1, height - rows + 1 do
+		local col = 1
+		while col <= width - cols + 1 do
+			local blocked
+			for _, box in ipairs(boxes) do
+				if
+					row < box.row + box.rows + GAP[2]
+					and box.row < row + rows + GAP[2]
+					and col < box.col + box.cols + GAP[1]
+					and box.col < col + cols + GAP[1]
+				then
+					blocked = box
+					break
+				end
+			end
+			if blocked then
+				col = blocked.col + blocked.cols + GAP[1]
+			else
+				places[#places + 1] = { row = row, col = col, rows = rows, cols = cols }
+				col = col + 1
+			end
+		end
+	end
+
+	local best, best_distance
+	for _ = 1, math.min(SPREAD, #places) do
+		local place = places[math.random(#places)]
+		local distance = math.huge
+		for i = 2, #boxes do
+			-- a row is about twice as tall as a column is wide
+			local dy = 2 * (place.row + rows / 2 - boxes[i].row - boxes[i].rows / 2)
+			local dx = place.col + cols / 2 - boxes[i].col - boxes[i].cols / 2
+			distance = math.min(distance, dx * dx + dy * dy)
+		end
+		if not best or distance > best_distance then
+			best, best_distance = place, distance
+		end
+	end
+	return best
+end
+
+-- Sprites and their places for a window of this size: the main fish in the center, then the
+-- generated ones that fit. nil when even the main fish has no room.
+local function arrange(school, width, height)
 	for scale = SCALE, 1, -1 do
 		local cols, rows = #FISH[1] * scale, math.ceil(#FISH * scale / 2)
 		-- rows + 1: the first line of the buffer sits above the fish
 		if cols <= width and rows + 1 <= height then
-			local lines = {}
-			for _ = 1, math.floor((height - rows) / 2) - 1 do
-				lines[#lines + 1] = { { "" } }
+			local boxes = {
+				{
+					row = math.max(math.floor((height - rows) / 2), 1),
+					col = math.floor((width - cols) / 2) + 1,
+					rows = rows,
+					cols = cols,
+					sprite = FISH,
+					scale = scale,
+					colors = school.colors,
+					prefix = "DashboardFish",
+				},
+			}
+			for i, friend in ipairs(school.friends) do
+				local size = friend.width
+				while size >= FRIEND_MIN do
+					local sprite = friend_sprite(friend, size)
+					local box = find_place(boxes, math.ceil(#sprite / 2), #sprite[1], height - 1, width)
+					if box then
+						box.sprite, box.scale, box.colors = sprite, 1, friend.colors
+						box.prefix = "DashboardFriend" .. i .. "_"
+						boxes[#boxes + 1] = box
+						break
+					end
+					size = size > FRIEND_MIN and math.max(math.floor(size * 0.75), FRIEND_MIN) or 0
+				end
 			end
-			vim.list_extend(lines, fish_lines(colors, scale, math.floor((width - cols) / 2)))
-			vim.api.nvim_buf_set_extmark(buf, ns, 0, 0, { virt_lines = lines, virt_lines_leftcol = true })
-			return
+			return boxes
 		end
 	end
+end
+
+-- Draw the fish in win as virtual lines below the empty first line. The buffer itself stays
+-- empty, so typing and :e work as in a plain `nvim`, and config.server still sees this
+-- instance as disposable.
+local function draw(buf, win, school)
+	vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+	local width, height = vim.api.nvim_win_get_width(win), vim.api.nvim_win_get_height(win)
+	-- places are kept until the window size changes, so a new colorscheme does not move the fish
+	if school.width ~= width or school.height ~= height then
+		school.width, school.height = width, height
+		school.boxes = arrange(school, width, height)
+	end
+	if not school.boxes then
+		return
+	end
+
+	local cells, last = {}, 0
+	for row = 1, height - 1 do
+		cells[row] = {}
+	end
+	for _, box in ipairs(school.boxes) do
+		paint(cells, box.sprite, box.scale, box.row, box.col, box.colors, box.prefix)
+		last = math.max(last, box.row + box.rows - 1)
+	end
+	local lines = {}
+	for row = 1, last do
+		local line, blank = {}, 0
+		for col = 1, width do
+			local cell = cells[row][col]
+			if cell then
+				if blank > 0 then
+					line[#line + 1] = { (" "):rep(blank) }
+				end
+				line[#line + 1], blank = cell, 0
+			else
+				blank = blank + 1
+			end
+		end
+		lines[row] = #line > 0 and line or { { "" } }
+	end
+	vim.api.nvim_buf_set_extmark(buf, ns, 0, 0, { virt_lines = lines, virt_lines_leftcol = true })
 end
 
 local function is_blank(buf)
@@ -145,8 +276,11 @@ function M.open()
 	local buf = vim.api.nvim_get_current_buf()
 	-- LuaJIT starts every process with the same seed
 	math.randomseed(vim.uv.hrtime())
-	local colors = random_palette()
-	draw(buf, vim.api.nvim_get_current_win(), colors)
+	local school = { colors = random_palette(), friends = {} }
+	for i = 1, math.random(FRIENDS[1], FRIENDS[2]) do
+		school.friends[i] = random_friend()
+	end
+	draw(buf, vim.api.nvim_get_current_win(), school)
 
 	local group = vim.api.nvim_create_augroup("Dashboard", { clear = true })
 	-- ColorScheme: loading a theme clears the fish highlight groups
@@ -155,7 +289,7 @@ function M.open()
 		callback = function()
 			local win = vim.fn.bufwinid(buf)
 			if win ~= -1 then
-				draw(buf, win, colors)
+				draw(buf, win, school)
 			end
 		end,
 	})
