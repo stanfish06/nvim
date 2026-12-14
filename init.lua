@@ -17,7 +17,7 @@ local modules = {
     { "config.server",        tier = "extra" },
     { "config.worktree",      tier = "extra" },
     { "config.agent_notify",  tier = "extra" },
-    { "config.debugger",      tier = "extra" },
+    -- { "config.debugger",      tier = "extra" },
 }
 
 local failures, skipped = {}, {}
