@@ -1,5 +1,7 @@
 local STABLE = false
 vim.g.stable_mode = STABLE
+-- no hop picker on launch; <leader>ss and :NvimHop still open it
+vim.g.nvim_server_autopick = false
 
 -- "core" will be installed in stable mode, "extra" does not.
 local modules = {
@@ -14,6 +16,7 @@ local modules = {
     { "config.orgview",       tier = "extra" },
     { "config.filetree",      tier = "extra" },
     { "config.image",         tier = "extra", min = "0.13" },
+    { "config.dashboard",     tier = "extra" },
     { "config.server",        tier = "extra" },
     { "config.worktree",      tier = "extra" },
     { "config.agent_notify",  tier = "extra" },
