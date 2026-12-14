@@ -426,8 +426,8 @@ local function take_cells(text, width, from_end)
 end
 
 -- Fit a path into width cells, giving up the directory first, then the middle of
--- the filename. The extension is never cut, so the result can exceed width.
---   long_path/filename.txt -> lo...filename.txt -> ...filename.txt -> fi...me.txt -> .txt
+-- the filename. The filename + extension is never cut
+-- long_path/filename.txt -> lo...filename.txt -> ...filename.txt
 local function truncate_path(dir, filename, width)
     local strwidth = vim.api.nvim_strwidth
     if strwidth(dir .. filename) <= width then
@@ -448,11 +448,8 @@ local function truncate_path(dir, filename, width)
     local stem_room = width - strwidth(ELLIPSIS .. ext)
     local tail_room = math.floor(stem_room / 2)
     local head = take_cells(stem, stem_room - tail_room)
-    if head == "" then
-        -- without an extension, keep the first character (up to 2 cells wide)
-        return ext ~= "" and ext or take_cells(stem, 2) .. ELLIPSIS
-    end
-    return head .. ELLIPSIS .. take_cells(stem, tail_room, true) .. ext
+    if head == "" then return stem .. ext end
+    return head .. ELLIPSIS .. stem .. ext
 end
 
 -- max_width: cells available for the whole segment, padding and arrow included
