@@ -448,7 +448,9 @@ local function truncate_path(dir, filename, width)
     local stem_room = width - strwidth(ELLIPSIS .. ext)
     local tail_room = math.floor(stem_room / 2)
     local head = take_cells(stem, stem_room - tail_room)
-    if head == "" then return stem .. ext end
+    if head == "" then
+        return stem .. ext
+    end
     return head .. ELLIPSIS .. stem .. ext
 end
 
@@ -567,14 +569,33 @@ function StatusLine()
     return mode .. file .. "%<" .. left .. "%=" .. right
 end
 
-if vim.g.vscode then
-    vim.opt.statusline = ""
-else
-    -- %! is evaluated in the focused window's context, so per-split statuslines
-    -- would all show the focused buffer's info; use a single global statusline
-    vim.o.laststatus = 3
-    -- route pending-command keys (e.g. the count before a motion) into the %S item
-    vim.o.showcmd = true
-    vim.o.showcmdloc = "statusline"
-    vim.opt.statusline = "%!v:lua.StatusLine()"
+-- 0 for default, others can be different variants
+local statusline_state = 0
+
+local function use_custom_statusline()
+    if vim.g.vscode then
+        vim.opt.statusline = ""
+    else
+        -- %! is evaluated in the focused window's context, so per-split statuslines
+        -- would all show the focused buffer's info; use a single global statusline
+        vim.o.laststatus = 3
+        -- route pending-command keys (e.g. the count before a motion) into the %S item
+        vim.o.showcmd = true
+        vim.o.showcmdloc = "statusline"
+        vim.opt.statusline = "%!v:lua.StatusLine()"
+        statusline_state = 1
+    end
 end
+
+vim.api.nvim_create_user_command("ToggleStatusLine", function()
+    if statusline_state ~= 0 then
+        vim.opt.statusline = ""
+        statusline_state = 0
+    else
+        use_custom_statusline()
+    end
+end, {
+    desc = "Toggle between custom and default statusline",
+})
+
+use_custom_statusline()
